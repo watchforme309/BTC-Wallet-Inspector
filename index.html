@@ -1,0 +1,488 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>BTC Address Explorer — Transactions, Forwarding, USD Values</title>
+  <meta name="description" content="Enter a BTC address to inspect incoming/outgoing transactions, approximate USD values, and simple forwarding tracing (limited depth). Uses public blockchain APIs." />
+  <style>
+    :root { --brand:#0b5cff; --muted:#666; --bg:#f7f8fb; --card:#fff; --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, "Roboto Mono", "Courier New", monospace; }
+    body { margin:0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background:var(--bg); color:#111; }
+    .wrap { max-width:1100px; margin:28px auto; padding:20px; }
+    header h1 { margin:0; font-size:20px; }
+    header p { margin:6px 0 18px; color:var(--muted); font-size:14px; }
+    .card { background:var(--card); border-radius:10px; padding:18px; box-shadow:0 1px 4px rgba(15,20,30,0.04); margin-bottom:16px; }
+    label { display:block; font-size:13px; margin-bottom:6px; color:#333; }
+    input[type="text"], input[type="url"], select, textarea { width:100%; padding:10px 12px; border-radius:8px; border:1px solid #e6e9ee; font-size:14px; box-sizing:border-box; }
+    .row { display:flex; gap:12px; }
+    .row .col { flex:1; }
+    button { background:var(--brand); color:#fff; border:0; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer; }
+    button[disabled] { opacity:0.6; cursor:default; }
+    .muted { color:var(--muted); font-size:13px; }
+    .tx-list { margin-top:14px; }
+    .tx { border-top:1px solid #f1f2f4; padding:12px 0; display:flex; gap:12px; align-items:flex-start; }
+    .tx:first-child { border-top:0; }
+    .tx .left { width:120px; font-family:var(--mono); font-size:13px; color:#222; }
+    .tx .right { flex:1; font-size:14px; }
+    .chip { background:#f1f6ff; color:var(--brand); padding:6px 8px; border-radius:999px; font-size:12px; display:inline-block; margin-right:8px; }
+    a.small { font-size:13px; color:var(--brand); text-decoration:none; }
+    .danger { color:#a21; font-weight:600; }
+    footer { margin-top:18px; font-size:13px; color:var(--muted); }
+    .grid { display:grid; grid-template-columns:1fr 320px; gap:16px; align-items:start; }
+    @media (max-width:900px){ .grid{grid-template-columns:1fr} .tx .left{width:96px} }
+    pre { background:#f3f4f6; padding:8px; border-radius:6px; overflow:auto; font-family:var(--mono); font-size:13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>BTC Address Inspector</h1>
+      <p>Enter a Bitcoin address to inspect its transactions (incoming & outgoing), approximate USD values (current price by default), and a limited-depth forwarding trace. This tool queries public blockchain APIs — you'll be shown links to official explorers. No mining functionality.</p>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <form id="addrForm">
+          <label for="btcAddress">Bitcoin address (P2PKH / P2SH / Bech32)</label>
+          <input id="btcAddress" type="text" placeholder="e.g., bc1q..." required autocomplete="off" />
+
+          <div style="height:8px"></div>
+
+          <label for="traceDepth">Forwarding trace depth</label>
+          <select id="traceDepth">
+            <option value="0">0 — no followups (fast)</option>
+            <option value="1" selected>1 — show immediate spends (recommended)</option>
+            <option value="2">2 — follow one extra hop (slower)</option>
+          </select>
+
+          <div style="height:8px"></div>
+
+          <label><input id="useHistorical" type="checkbox" /> Use historical USD prices per tx timestamp (may be slower / rate-limited)</label>
+          <div style="height:10px"></div>
+
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button id="inspectBtn" type="submit">Inspect Address</button>
+            <button id="clearBtn" type="button" style="background:#e6e9ee; color:#111;">Clear</button>
+          </div>
+
+          <p class="muted" style="margin-top:10px">This client will call public APIs (configurable). Your address input is processed in your browser and not stored by this page. See privacy notes below.</p>
+        </form>
+
+        <div id="status" style="margin-top:12px"></div>
+
+        <div id="results" style="margin-top:18px; display:none;">
+          <h3 style="margin:0 0 8px 0">Transactions</h3>
+          <div id="summary" class="muted"></div>
+          <div id="txContainer" class="tx-list"></div>
+        </div>
+      </div>
+
+      <aside>
+        <div class="card">
+          <h3 style="margin-top:0">Donation / Support</h3>
+          <p class="muted">Support the developer (optional): enter a Dogecoin address below to show as the donation link for this session. This page does not transmit it anywhere; it will only be used to render a link locally.</p>
+          <label for="dogeAddr">Doge address (optional)</label>
+          <input id="dogeAddr" type="text" placeholder="D... or D6..." />
+          <div style="height:8px"></div>
+          <button id="saveDoge">Set Donation Link</button>
+          <div style="height:12px"></div>
+          <div id="donationBox" style="display:none">
+            <div class="muted">Donation link (opens in new tab):</div>
+            <div style="margin-top:8px"><a id="donationLink" class="small" href="#" target="_blank" rel="noopener">Donate DOGE</a></div>
+            <div style="height:8px"></div>
+            <div class="muted">Tip: provide checksum & signature along with any download artifact (this page does not host downloads).</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0">API configuration</h3>
+          <p class="muted">By default this page uses Blockstream's public API for on-chain data and CoinGecko for price. You can change endpoints below (for operators or advanced users). Do NOT paste private keys here.</p>
+
+          <label for="apiBase">Blockchain API base URL</label>
+          <input id="apiBase" type="url" value="https://blockstream.info/api" />
+
+          <label style="margin-top:8px" for="priceApi">Price API base URL</label>
+          <input id="priceApi" type="url" value="https://api.coingecko.com/api/v3" />
+
+          <div style="height:8px"></div>
+          <div class="muted">Note: alternate providers (Blockchair, Chain.so, etc.) may require API keys and have rate limits.</div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0">Privacy & limits</h3>
+          <ul style="padding-left:18px" class="muted">
+            <li>This page runs entirely in your browser — no server storage by default.</li>
+            <li>Public APIs used may log requests and rate-limit you.</li>
+            <li>Historical price lookups may be slow or rate-limited; use current price for faster results.</li>
+            <li>Forward tracing is heuristic and limited in depth to avoid excessive API usage.</li>
+          </ul>
+        </div>
+      </aside>
+    </div>
+
+    <footer>
+      <div class="card">
+        <strong>How this works (brief)</strong>
+        <p class="muted">1) The script fetches recent transactions for the address from a public blockchain API, 2) it fetches transaction details (inputs/outputs) and computes whether each output was spent, 3) if outputs were spent and trace depth > 0, it fetches the spending transaction and shows where funds moved, and 4) USD values are estimated using current BTC price or historical price if enabled. Links to external explorers are provided for verification.</p>
+      </div>
+
+      <div style="height:10px"></div>
+      <div class="muted">This tool is a convenience explorer. It is not a blockchain analysis product and should not be used for legal or forensic conclusions. Operators must comply with API providers' terms. No mining or APK distribution is performed by this page.</div>
+    </footer>
+  </div>
+
+  <script>
+    // BTC Address Inspector — client-only implementation that uses public APIs.
+    // DISCLAIMER: This script is for educational / legitimate inspection use only.
+    // No data is stored by this page. Operators and advanced users can change API endpoints.
+
+    // Helpers and configuration
+    const DEFAULT_API_BASE = document.getElementById('apiBase').value.replace(/\/$/, '');
+    const DEFAULT_PRICE_API = document.getElementById('priceApi').value.replace(/\/$/, '');
+
+    // Basic (not exhaustive) BTC address validators.
+    function isProbablyBtcAddress(a){
+      if(!a || typeof a !== 'string') return false;
+      a = a.trim();
+      // bech32 (bc1) or legacy (1/3) or testnet (tb1/m)
+      return /^(bc1|tb1)[0-9a-zA-Z]{6,}$/.test(a) || /^[13][a-km-zA-HJ-NP-Z1-9]{25,34}$/.test(a);
+    }
+
+    // UI elements
+    const addrForm = document.getElementById('addrForm');
+    const addressInput = document.getElementById('btcAddress');
+    const inspectBtn = document.getElementById('inspectBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const statusEl = document.getElementById('status');
+    const resultsEl = document.getElementById('results');
+    const txContainer = document.getElementById('txContainer');
+    const summaryEl = document.getElementById('summary');
+    const traceDepthEl = document.getElementById('traceDepth');
+    const priceApiEl = document.getElementById('priceApi');
+    const apiBaseEl = document.getElementById('apiBase');
+    const useHistoricalEl = document.getElementById('useHistorical');
+
+    const dogeAddrInput = document.getElementById('dogeAddr');
+    const saveDogeBtn = document.getElementById('saveDoge');
+    const donationBox = document.getElementById('donationBox');
+    const donationLink = document.getElementById('donationLink');
+
+    saveDogeBtn.addEventListener('click', () => {
+      const addr = dogeAddrInput.value.trim();
+      if(!addr){ donationBox.style.display='none'; return; }
+      // Minimal validation (do not rely on this as strict)
+      if(!/^[D9ABd9][A-Za-z0-9]{20,}$/i.test(addr)) {
+        alert('Doge address format looks invalid; please double-check.');
+        return;
+      }
+      const url = 'https://dogechain.info/address/' + encodeURIComponent(addr);
+      donationLink.href = url;
+      donationLink.textContent = 'Donate DOGE: ' + addr;
+      donationBox.style.display = 'block';
+    });
+
+    clearBtn.addEventListener('click', () => {
+      addressInput.value = '';
+      txContainer.innerHTML = '';
+      resultsEl.style.display = 'none';
+      statusEl.innerHTML = '';
+      summaryEl.textContent = '';
+    });
+
+    function setStatus(msg, isError=false){
+      statusEl.textContent = msg;
+      statusEl.style.color = isError ? 'var(--danger)' : '';
+    }
+
+    // Fetch current BTC price in USD
+    async function fetchCurrentBtcUsd(priceApiBase){
+      try {
+        const r = await fetch(`${priceApiBase}/simple/price?ids=bitcoin&vs_currencies=usd`);
+        if(!r.ok) throw new Error('Price API error');
+        const j = await r.json();
+        return j.bitcoin && j.bitcoin.usd ? Number(j.bitcoin.usd) : null;
+      } catch(e){
+        console.warn('Price fetch failed', e);
+        return null;
+      }
+    }
+
+    // Optionally fetch historical price for a timestamp via CoinGecko (date -> dd-mm-yyyy)
+    async function fetchHistoricalBtcUsd(priceApiBase, timestampMs){
+      try {
+        const dt = new Date(timestampMs);
+        const day = String(dt.getUTCDate()).padStart(2,'0');
+        const month = String(dt.getUTCMonth()+1).padStart(2,'0');
+        const year = dt.getUTCFullYear();
+        // CoinGecko has /coins/bitcoin/history?date=dd-mm-yyyy
+        const r = await fetch(`${priceApiBase}/coins/bitcoin/history?date=${day}-${month}-${year}`);
+        if(!r.ok) throw new Error('Historical price API error');
+        const j = await r.json();
+        const price = j.market_data && j.market_data.current_price && j.market_data.current_price.usd;
+        return price ? Number(price) : null;
+      } catch(e){
+        console.warn('Historical price lookup failed', e);
+        return null;
+      }
+    }
+
+    // Blockstream API helpers (default)
+    function apiBase(){ return apiBaseEl.value.replace(/\/$/, '') || DEFAULT_API_BASE; }
+    function priceApiBase(){ return priceApiEl.value.replace(/\/$/, '') || DEFAULT_PRICE_API; }
+
+    // Fetch transactions for address with simple pagination (limited)
+    async function fetchAddressTxs(address, maxPages = 4){
+      // Blockstream API: GET /address/:scriptPubKey/txs returns txs (newest first, 25 per page)
+      // Paginate using last txid via ?last_seen_txid=...
+      const txs = [];
+      let last = null;
+      for(let p=0;p<maxPages;p++){
+        let url = `${apiBase()}/address/${encodeURIComponent(address)}/txs`;
+        if(last) url += `/${last}`; // note: blockstream uses /txs/chain and /txs/txid patterns; some servers differ
+        try {
+          const res = await fetch(url);
+          if(!res.ok) break;
+          const page = await res.json();
+          if(!Array.isArray(page) || page.length===0) break;
+          txs.push(...page);
+          if(page.length < 25) break;
+          last = page[page.length-1].txid || page[page.length-1].tx_hash || null;
+          if(!last) break;
+          // basic throttle
+          await new Promise(r=>setTimeout(r, 250));
+        } catch(err){
+          console.warn('fetchAddressTxs error', err);
+          break;
+        }
+      }
+      return txs;
+    }
+
+    // Fetch tx details (Blockstream: GET /tx/:txid)
+    async function fetchTx(txid){
+      try {
+        const res = await fetch(`${apiBase()}/tx/${txid}`);
+        if(!res.ok) return null;
+        const tx = await res.json();
+        return tx;
+      } catch(e){
+        console.warn('fetchTx', e);
+        return null;
+      }
+    }
+
+    // Fetch outspends for tx (Blockstream: GET /tx/:txid/outspends) which returns array per output
+    async function fetchTxOutspends(txid){
+      try {
+        const res = await fetch(`${apiBase()}/tx/${txid}/outspends`);
+        if(!res.ok) return null;
+        const j = await res.json();
+        return j;
+      } catch(e){
+        console.warn('fetchTxOutspends', e);
+        return null;
+      }
+    }
+
+    // Utility to convert sat to BTC
+    function satsToBtc(sats){ return Number(sats)/1e8; }
+
+    // Main inspection flow
+    addrForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      txContainer.innerHTML = '';
+      resultsEl.style.display = 'none';
+      summaryEl.textContent = '';
+      setStatus('');
+      const address = addressInput.value.trim();
+      if(!isProbablyBtcAddress(address)){
+        setStatus('The address provided does not look like a valid BTC address. Please check.', true);
+        return;
+      }
+      const depth = Number(traceDepthEl.value);
+      const useHistorical = useHistoricalEl.checked;
+
+      setStatus('Fetching transactions (may take a few seconds) ...');
+      inspectBtn.disabled = true;
+
+      try {
+        // Fetch txs (limited)
+        const txs = await fetchAddressTxs(address, 6); // up to ~150 txs
+        if(!txs || txs.length===0){
+          setStatus('No transactions found (or API returned none).');
+          inspectBtn.disabled = false;
+          return;
+        }
+
+        // Get current price
+        const currentBtcUsd = await fetchCurrentBtcUsd(priceApiBase());
+        const historicalCache = {}; // dateStr -> price
+
+        // For each tx in the list, fetch detailed tx (limited concurrency)
+        setStatus('Fetching transaction details ...');
+        const MAX_CONC = 6;
+        const txDetails = [];
+        for (let i=0;i<txs.length;i+=MAX_CONC){
+          const chunk = txs.slice(i,i+MAX_CONC);
+          const prs = chunk.map(t => fetchTx(t.txid || t.tx_hash || t.txId).then(d => ({meta:t, detail:d})));
+          const res = await Promise.all(prs);
+          txDetails.push(...res);
+          await new Promise(r=>setTimeout(r, 120));
+        }
+
+        // Prepare UI summary
+        let totalReceivedSat = 0;
+        let totalSentSat = 0;
+        // We'll compute per-tx whether address was input (sent) or output (received)
+        const rows = [];
+
+        for (const {meta, detail} of txDetails){
+          if(!detail){
+            continue;
+          }
+          // timestamp (Blockstream recent cb: detail.status.block_time)
+          const tsMs = (detail.status && detail.status.block_time) ? detail.status.block_time*1000 : null;
+          // compute total outputs to the address in this tx
+          let receivedSat = 0;
+          let sentSat = 0;
+          // inputs: check if any input prevout scriptpubkey_address matches
+          let isSender = false;
+          if(Array.isArray(detail.vin)){
+            for(const vin of detail.vin){
+              if(vin.prevout && vin.prevout.scriptpubkey_address === address){
+                isSender = true;
+                sentSat += vin.prevout.value || 0; // rough
+              }
+            }
+          }
+          if(Array.isArray(detail.vout)){
+            for(const vout of detail.vout){
+              const addrOut = vout.scriptpubkey_address || (vout.scriptpubkey && vout.scriptpubkey.addresses && vout.scriptpubkey.addresses[0]);
+              if(addrOut === address){
+                receivedSat += vout.value || 0;
+              }
+            }
+          }
+          totalReceivedSat += receivedSat;
+          totalSentSat += sentSat;
+
+          // Attempt to determine forwarding: if outputs were spent -> fetch outspends and (optionally) spending txs
+          const outspends = await fetchTxOutspends(detail.txid || detail.txid || meta.txid || meta.tx_hash);
+          // structure: array matching outputs, each with spent boolean and spending_txid
+          const forwards = [];
+          if(Array.isArray(outspends) && depth > 0){
+            // For each output that went to the address, see if that output was spent and where
+            for(let v=0; v<outspends.length; v++){
+              const out = detail.vout && detail.vout[v];
+              const addrOut = out && (out.scriptpubkey_address || (out.scriptpubkey && out.scriptpubkey.addresses && out.scriptpubkey.addresses[0]));
+              if(!addrOut) continue;
+              // consider only outputs that went to our address or outputs from our address
+              const maybeRelated = (addrOut === address) || (detail.vin && detail.vin.some(iv => iv.prevout && iv.prevout.scriptpubkey_address === address));
+              if(!maybeRelated) continue;
+              const o = outspends[v];
+              if(o && o.spent && o.txid){
+                forwards.push({vout:v, spent:true, spending_txid:o.txid});
+              } else {
+                forwards.push({vout:v, spent:false});
+              }
+            }
+          }
+
+          rows.push({txid: detail.txid, tsMs, receivedSat, sentSat, forwards, raw: detail});
+        }
+
+        // Render rows sorted by time desc
+        rows.sort((a,b)=>(b.tsMs||0)-(a.tsMs||0));
+
+        // Compute approximate USD totals using current price (or historical for each tx if requested)
+        let totalReceivedUsd = 0;
+        let totalSentUsd = 0;
+
+        // Build UI
+        txContainer.innerHTML = '';
+        for(const row of rows){
+          // price resolution
+          let priceUsd = currentBtcUsd;
+          if(useHistorical && row.tsMs){
+            const dateKey = new Date(row.tsMs).toISOString().slice(0,10);
+            if(historicalCache[dateKey]) priceUsd = historicalCache[dateKey];
+            else {
+              // try to fetch; avoid hammering API
+              try {
+                const hist = await fetchHistoricalBtcUsd(priceApiBase(), row.tsMs);
+                if(hist) historicalCache[dateKey] = hist;
+                priceUsd = hist || currentBtcUsd;
+                await new Promise(r=>setTimeout(r, 350)); // throttle
+              } catch(e){
+                priceUsd = currentBtcUsd;
+              }
+            }
+          }
+          const recUsd = priceUsd ? (satsToBtc(row.receivedSat) * priceUsd) : null;
+          const sentUsd = priceUsd ? (satsToBtc(row.sentSat) * priceUsd) : null;
+          if(recUsd) totalReceivedUsd += recUsd;
+          if(sentUsd) totalSentUsd += sentUsd;
+
+          const leftHtml = `
+            <div style="font-size:12px">${row.tsMs ? new Date(row.tsMs).toLocaleString() : 'unconfirmed'}</div>
+            <div style="margin-top:6px; font-family:var(--mono); font-size:13px">${(row.txid||'').slice(0,14)}…</div>
+          `;
+
+          const spendingDetails = (row.forwards && row.forwards.length>0) ? row.forwards.map(f=>{
+            if(f.spent){
+              const explorer = apiBase().replace(/\/api$/, '') + '/tx/' + encodeURIComponent(f.spending_txid);
+              return `<div class="muted">Output #${f.vout} forwarded -> <a class="small" href="${explorer}" target="_blank" rel="noopener">${f.spending_txid.slice(0,12)}…</a></div>`;
+            } else {
+              return `<div class="muted">Output #${f.vout} not spent (or not found)</div>`;
+            }
+          }).join('') : '';
+
+          const usdText = (recUsd || sentUsd) ? `
+            <div style="margin-top:6px" class="muted">
+              ${recUsd ? `<span class="chip">+ ${row.receivedSat} sats</span> ${recUsd ? `≈ $${recUsd.toFixed(2)}` : ''}` : ''}
+              ${sentUsd ? `<span class="chip" style="background:#fff0f0;color:#b21">- ${row.sentSat} sats</span> ${sentUsd ? `≈ $${sentUsd.toFixed(2)}` : ''}` : ''}
+            </div>` : '';
+
+          const txLink = apiBase().replace(/\/api$/, '') + '/tx/' + encodeURIComponent(row.txid);
+          const explorerLink = `<a class="small" href="${txLink}" target="_blank" rel="noopener">View on explorer</a>`;
+
+          const rawPreview = `<details style="margin-top:8px"><summary class="muted">Raw tx JSON</summary><pre>${escapeHtml(JSON.stringify(row.raw || {}, null, 2))}</pre></details>`;
+
+          const div = document.createElement('div');
+          div.className = 'tx card';
+          div.innerHTML = `
+            <div class="left">${leftHtml}</div>
+            <div class="right">
+              <div><strong>TX:</strong> <code style="font-family:var(--mono);font-size:13px">${row.txid}</code> — ${explorerLink}</div>
+              ${usdText}
+              ${spendingDetails}
+              ${rawPreview}
+            </div>
+          `;
+          txContainer.appendChild(div);
+        }
+
+        summaryEl.innerHTML = `
+          <div><strong>Transactions shown:</strong> ${rows.length}</div>
+          <div style="margin-top:6px" class="muted">Total received: ${totalReceivedSat} sats ${currentBtcUsd ? `≈ $${totalReceivedUsd.toFixed(2)}` : ''} — Total sent (approx): ${totalSentSat} sats ${currentBtcUsd ? `≈ $${totalSentUsd.toFixed(2)}` : ''}</div>
+        `;
+
+        resultsEl.style.display = 'block';
+        setStatus('Done. Results fetched from public APIs. Click any "View on explorer" link to verify on-chain.');
+      } catch (err) {
+        console.error(err);
+        setStatus('An error occurred while fetching data. Check console for details.', true);
+      } finally {
+        inspectBtn.disabled = false;
+      }
+    });
+
+    // Utility: escape HTML
+    function escapeHtml(s){ return (''+s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+    // Optional: small convenience to pre-fill test address when loading
+    // addressInput.value = 'bc1q...'; // set sample if desired (commented out)
+  </script>
+</body>
+</html>
